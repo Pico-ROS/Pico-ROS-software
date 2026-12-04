@@ -37,14 +37,39 @@ static void rmw_zenoh_gen_attachment_gid(rmw_attachment_t* attachment) {
     }
 }
 
+// Session id as rmw_zenoh writes it in liveliness keyexprs: zenoh prints a zid as a
+// little-endian 128-bit number in lowercase hex, without leading zeros. Printing the
+// z_id_t bytes in array order reverses them, and the token names a session that does
+// not exist.
+#define ZID_STR_SIZE (2 * sizeof(((z_id_t*)0)->id) + 1)
+static void session_zid_str(char out[ZID_STR_SIZE]) {
+    static const char hex[] = "0123456789abcdef";
+    z_id_t id = z_info_zid(z_session_loan(&s_wrapper));
+    size_t n = 0;
+    for (int i = (int)sizeof(id.id) - 1; i >= 0; i--) {
+        uint8_t b = id.id[i];
+        if (n > 0 || (b >> 4) != 0) {
+            out[n++] = hex[b >> 4];
+        }
+        if (n > 0 || (b & 0x0f) != 0) {
+            out[n++] = hex[b & 0x0f];
+        }
+    }
+    if (n == 0) {
+        out[n++] = '0';
+    }
+    out[n] = '\0';
+}
+
 // @ros2_lv/<domain_id>/<session_id>/<node_id>/<node_id>/<entity_kind>/<mangled_enclave>/<mangled_namespace>/<node_name>
 static int rmw_zenoh_node_liveliness_keyexpr(picoros_node_t* node, char* keyexpr) {
 #if USE_NODE_GUID == 1
     uint8_t* guid = node->guid;
 #endif
-    z_id_t id = z_info_zid(z_session_loan(&s_wrapper));
+    char zid[ZID_STR_SIZE];
+    session_zid_str(zid);
     return snprintf(keyexpr, KEYEXPR_SIZE,
-            "@ros2_lv/%" PRIu32 "/%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/"
+            "@ros2_lv/%" PRIu32 "/%s/"
 #if USE_NODE_GUID == 1
             "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/"
 #else
@@ -52,9 +77,7 @@ static int rmw_zenoh_node_liveliness_keyexpr(picoros_node_t* node, char* keyexpr
 #endif
             "NN/%%/%%/%s",
             node->domain_id,
-            id.id[0], id.id[1],  id.id[2], id.id[3], id.id[4], id.id[5], id.id[6],
-            id.id[7], id.id[8],  id.id[9], id.id[10], id.id[11], id.id[12], id.id[13],
-            id.id[14], id.id[15],
+            zid,
 #if USE_NODE_GUID == 1
             guid[0], guid[1], guid[2], guid[3],
             guid[4], guid[5], guid[6], guid[7],
@@ -95,7 +118,8 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
     topic_lv[TOPIC_MAX_NAME-1] = 0;
     char *str = &topic_lv[0];
 
-    z_id_t id = z_info_zid(z_session_loan(&s_wrapper));
+    char zid[ZID_STR_SIZE];
+    session_zid_str(zid);
 
     if (strcmp(entity_str, "SS") == 0 && node->name != NULL){
         // is service and node name is set
@@ -115,7 +139,7 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
 
     int ret = snprintf(keyexpr, KEYEXPR_SIZE,
             "@ros2_lv/%" PRIu32 "/"
-            "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/"
+            "%s/"
 #if USE_NODE_GUID == 1
             "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/11/%s/%%/%%/%s/%%%s/"
 #else
@@ -124,9 +148,7 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
             "%s_/RIHS01_%s"
             "/::,:,:,:,,",
             node->domain_id,
-            id.id[0], id.id[1],  id.id[2], id.id[3], id.id[4], id.id[5], id.id[6],
-            id.id[7], id.id[8],  id.id[9], id.id[10], id.id[11], id.id[12], id.id[13],
-            id.id[14], id.id[15],
+            zid,
 #if USE_NODE_GUID == 1
             guid[0], guid[1], guid[2], guid[3],
             guid[4], guid[5], guid[6], guid[7],
