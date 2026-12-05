@@ -37,24 +37,42 @@ static void rmw_zenoh_gen_attachment_gid(rmw_attachment_t* attachment) {
     }
 }
 
+// Writes the session id as rmw_zenoh writes it in liveliness keyexprs: zenoh prints a zid
+// as a little-endian 128-bit number in lowercase hex, without leading zeros. Printing the
+// z_id_t bytes in array order reverses them, and the token names a session that does not
+// exist. Writes 1 to 32 characters into out, without a terminator, and returns how many.
+// No lookup table and no intermediate buffer: on AVR both would cost RAM.
+static int put_session_zid(char* out) {
+    z_id_t id = z_info_zid(z_session_loan(&s_wrapper));
+    int n = 0;
+    for (int i = 2 * (int)sizeof(id.id) - 1; i >= 0; i--) {
+        uint8_t d = (id.id[i / 2] >> ((i & 1) * 4)) & 0x0f;
+        if (n > 0 || d != 0 || i == 0) {
+            out[n++] = (char)(d < 10 ? '0' + d : 'a' - 10 + d);
+        }
+    }
+    return n;
+}
+
 // @ros2_lv/<domain_id>/<session_id>/<node_id>/<node_id>/<entity_kind>/<mangled_enclave>/<mangled_namespace>/<node_name>
 static int rmw_zenoh_node_liveliness_keyexpr(picoros_node_t* node, char* keyexpr) {
 #if USE_NODE_GUID == 1
     uint8_t* guid = node->guid;
 #endif
-    z_id_t id = z_info_zid(z_session_loan(&s_wrapper));
-    return snprintf(keyexpr, KEYEXPR_SIZE,
-            "@ros2_lv/%" PRIu32 "/%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/"
+    // "@ros2_lv/<domain_id>/" takes at most 20 chars and the id 32, well within KEYEXPR_SIZE
+    int n = snprintf(keyexpr, KEYEXPR_SIZE, "@ros2_lv/%" PRIu32 "/", node->domain_id);
+    if (n < 0) {
+        return n;
+    }
+    n += put_session_zid(&keyexpr[n]);
+    int ret = snprintf(&keyexpr[n], KEYEXPR_SIZE - n,
+            "/"
 #if USE_NODE_GUID == 1
             "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/"
 #else
             "0/0/"
 #endif
             "NN/%%/%%/%s",
-            node->domain_id,
-            id.id[0], id.id[1],  id.id[2], id.id[3], id.id[4], id.id[5], id.id[6],
-            id.id[7], id.id[8],  id.id[9], id.id[10], id.id[11], id.id[12], id.id[13],
-            id.id[14], id.id[15],
 #if USE_NODE_GUID == 1
             guid[0], guid[1], guid[2], guid[3],
             guid[4], guid[5], guid[6], guid[7],
@@ -68,6 +86,7 @@ static int rmw_zenoh_node_liveliness_keyexpr(picoros_node_t* node, char* keyexpr
 #endif
             node->name
            );
+    return ret < 0 ? ret : n + ret;
 }
 
 static int rmw_zenoh_topic_keyexpr(picoros_node_t* node, rmw_topic_t* topic, char* keyexpr) {
@@ -95,8 +114,6 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
     topic_lv[TOPIC_MAX_NAME-1] = 0;
     char *str = &topic_lv[0];
 
-    z_id_t id = z_info_zid(z_session_loan(&s_wrapper));
-
     if (strcmp(entity_str, "SS") == 0 && node->name != NULL){
         // is service and node name is set
         snprintf(topic_lv, TOPIC_MAX_NAME-1, "%s/%s", node->name, topic->name);
@@ -113,9 +130,14 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
         str++;
     }
 
-    int ret = snprintf(keyexpr, KEYEXPR_SIZE,
-            "@ros2_lv/%" PRIu32 "/"
-            "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/"
+    // "@ros2_lv/<domain_id>/" takes at most 20 chars and the id 32, well within KEYEXPR_SIZE
+    int n = snprintf(keyexpr, KEYEXPR_SIZE, "@ros2_lv/%" PRIu32 "/", node->domain_id);
+    if (n < 0) {
+        return n;
+    }
+    n += put_session_zid(&keyexpr[n]);
+    int ret = snprintf(&keyexpr[n], KEYEXPR_SIZE - n,
+            "/"
 #if USE_NODE_GUID == 1
             "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x/11/%s/%%/%%/%s/%%%s/"
 #else
@@ -123,10 +145,6 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
 #endif
             "%s_/RIHS01_%s"
             "/::,:,:,:,,",
-            node->domain_id,
-            id.id[0], id.id[1],  id.id[2], id.id[3], id.id[4], id.id[5], id.id[6],
-            id.id[7], id.id[8],  id.id[9], id.id[10], id.id[11], id.id[12], id.id[13],
-            id.id[14], id.id[15],
 #if USE_NODE_GUID == 1
             guid[0], guid[1], guid[2], guid[3],
             guid[4], guid[5], guid[6], guid[7],
@@ -137,7 +155,7 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
             topic_lv, topic->type, topic->rihs_hash
                );
 
-   return ret;
+   return ret < 0 ? ret : n + ret;
 }
 
 static void sub_data_handler(z_loaned_sample_t *sample, void *ctx) {
