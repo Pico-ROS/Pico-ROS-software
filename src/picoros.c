@@ -105,8 +105,30 @@ static int rmw_zenoh_service_keyexpr(picoros_node_t* node, rmw_topic_t* topic, c
     }
 }
 
+// QoS field of liveliness tokens, written as rmw_zenoh does: fields equal to the rmw_zenoh default
+// (RELIABLE, VOLATILE, KEEP_LAST 42, infinite deadline and lifespan, AUTOMATIC liveliness) are left empty.
+// <reliability>:<durability>:<history>,<depth>:<deadline s>,<ns>:<lifespan s>,<ns>:<liveliness>,<lease s>,<ns>
+#define QOS_DEFAULT                 "::,:,:,:,,"
+// Pico-ROS keeps no samples on either side: each put is sent at once, each sample is one callback.
+#define QOS_KEEP_LAST_1             "::,1:,:,:,,"
+#define QOS_BEST_EFFORT_KEEP_LAST_1 "2::,1:,:,:,,"
+// rmw_zenoh declares RELIABLE + KEEP_ALL publishers with congestion control BLOCK, all others with DROP.
+#define QOS_KEEP_ALL                "::2,:,:,:,,"
+
+static const char* rmw_zenoh_publisher_qos(const z_publisher_options_t* opts) {
+#ifdef Z_FEATURE_UNSTABLE_API
+    if (opts->reliability == Z_RELIABILITY_BEST_EFFORT) {
+        return QOS_BEST_EFFORT_KEEP_LAST_1;
+    }
+#endif
+    if (opts->congestion_control == Z_CONGESTION_CONTROL_BLOCK) {
+        return QOS_KEEP_ALL;
+    }
+    return QOS_KEEP_LAST_1;
+}
+
 // @ros2_lv/<domain_id>/<session_id>/<node_id>/<entity_id>/<entity_kind>/<mangled_enclave>/<mangled_namespace>/<node_name>/<mangled_qualified_name>/<type_name>/<type_hash>/<qos>
-static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t* topic, char *keyexpr, const char *entity_str) {
+static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t* topic, char *keyexpr, const char *entity_str, const char *qos) {
 #if USE_NODE_GUID == 1
     uint8_t* guid = node->guid;
 #endif
@@ -143,8 +165,7 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
 #else
             "0/11/%s/%%/%%/%s/%%%s/"
 #endif
-            "%s_/RIHS01_%s"
-            "/::,:,:,:,,",
+            "%s_/RIHS01_%s/%s",
 #if USE_NODE_GUID == 1
             guid[0], guid[1], guid[2], guid[3],
             guid[4], guid[5], guid[6], guid[7],
@@ -152,7 +173,7 @@ static int rmw_zenoh_topic_liveliness_keyexpr(picoros_node_t* node, rmw_topic_t*
             guid[12], guid[13], guid[14], guid[15],
 #endif
             entity_str, node->name,
-            topic_lv, topic->type, topic->rihs_hash
+            topic_lv, topic->type, topic->rihs_hash, qos
                );
 
    return ret < 0 ? ret : n + ret;
@@ -415,7 +436,7 @@ picoros_res_t picoros_publisher_declare(picoros_node_t* node, picoros_publisher_
 
     if (pub->topic.type != NULL) {
         z_view_keyexpr_t ke2;
-        rmw_zenoh_topic_liveliness_keyexpr(node, &pub->topic, keyexpr, "MP");
+        rmw_zenoh_topic_liveliness_keyexpr(node, &pub->topic, keyexpr, "MP", rmw_zenoh_publisher_qos(options));
         z_view_keyexpr_from_str(&ke2, keyexpr);
 
         if ((res = z_liveliness_declare_token(z_session_loan(&s_wrapper), &pub->lv_token, z_view_keyexpr_loan(&ke2), NULL)) != Z_OK) {
@@ -479,7 +500,7 @@ picoros_res_t picoros_subscriber_declare(picoros_node_t* node, picoros_subscribe
     }
 
     if (sub->topic.type != NULL) {
-        rmw_zenoh_topic_liveliness_keyexpr(node, &sub->topic, keyexpr, "MS");
+        rmw_zenoh_topic_liveliness_keyexpr(node, &sub->topic, keyexpr, "MS", QOS_KEEP_LAST_1);
         z_view_keyexpr_from_str(&ke, keyexpr);
         if ((res = z_liveliness_declare_token(z_session_loan(&s_wrapper), &sub->lv_token, z_view_keyexpr_loan(&ke), NULL)) != Z_OK) {
             _PR_LOG("Unable to declare subscriber liveliness token! Error:%d\n", res);
@@ -521,7 +542,7 @@ picoros_res_t picoros_service_declare(picoros_node_t* node, picoros_srv_server_t
     }
     if (srv->topic.type != NULL) {
         z_view_keyexpr_t ke2;
-        rmw_zenoh_topic_liveliness_keyexpr(node, &srv->topic, keyexpr, "SS");
+        rmw_zenoh_topic_liveliness_keyexpr(node, &srv->topic, keyexpr, "SS", QOS_DEFAULT);
         z_view_keyexpr_from_str(&ke2, keyexpr);
         if ((res = z_liveliness_declare_token(z_session_loan(&s_wrapper), &srv->lv_token, z_view_keyexpr_loan(&ke2), NULL)) != Z_OK) {
             _PR_LOG("Unable to declare service liveliness token! Error:%d\n", res);
