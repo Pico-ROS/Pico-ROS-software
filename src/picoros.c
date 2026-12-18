@@ -114,6 +114,7 @@ static int rmw_zenoh_service_keyexpr(picoros_node_t* node, rmw_topic_t* topic, c
 #define QOS_BEST_EFFORT_KEEP_LAST_1 "2::,1:,:,:,,"
 // rmw_zenoh declares RELIABLE + KEEP_ALL publishers with congestion control BLOCK, all others with DROP.
 #define QOS_KEEP_ALL                "::2,:,:,:,,"
+#define QOS_TRANSIENT_LOCAL_KEEP_LAST_1 ":1:,1:,:,:,,"
 
 static const char* rmw_zenoh_publisher_qos(const z_publisher_options_t* opts) {
 #ifdef Z_FEATURE_UNSTABLE_API
@@ -429,14 +430,28 @@ picoros_res_t picoros_publisher_declare(picoros_node_t* node, picoros_publisher_
 
     rmw_zenoh_gen_attachment_gid(&pub->attachment);
 
-    if ((res = z_declare_publisher(z_session_loan(&s_wrapper), &pub->zpub, z_view_keyexpr_loan(&ke), options)) != Z_OK) {
-        _PR_LOG("Unable to declare node liveliness token! Error:%d\n", res);
+    const char* qos = rmw_zenoh_publisher_qos(options);
+#if Z_FEATURE_ADVANCED_PUBLICATION == 1
+    if (pub->transient_local) {
+        ze_advanced_publisher_options_t adv_options;
+        ze_advanced_publisher_options_default(&adv_options);
+        adv_options.publisher_options = *options;
+        adv_options.cache.is_enabled = true;
+        adv_options.cache.max_samples = 1;
+        adv_options.publisher_detection = true;
+        res = ze_declare_advanced_publisher(z_session_loan(&s_wrapper), &pub->zadv, z_view_keyexpr_loan(&ke), &adv_options);
+        qos = QOS_TRANSIENT_LOCAL_KEEP_LAST_1;
+    } else
+#endif
+    res = z_declare_publisher(z_session_loan(&s_wrapper), &pub->zpub, z_view_keyexpr_loan(&ke), options);
+    if (res != Z_OK) {
+        _PR_LOG("Unable to declare publisher! Error:%d\n", res);
         return PICOROS_ERROR;
     }
 
     if (pub->topic.type != NULL) {
         z_view_keyexpr_t ke2;
-        rmw_zenoh_topic_liveliness_keyexpr(node, &pub->topic, keyexpr, "MP", rmw_zenoh_publisher_qos(options));
+        rmw_zenoh_topic_liveliness_keyexpr(node, &pub->topic, keyexpr, "MP", qos);
         z_view_keyexpr_from_str(&ke2, keyexpr);
 
         if ((res = z_liveliness_declare_token(z_session_loan(&s_wrapper), &pub->lv_token, z_view_keyexpr_loan(&ke2), NULL)) != Z_OK) {
@@ -464,7 +479,16 @@ picoros_res_t picoros_publish(picoros_publisher_t* pub, uint8_t* payload, size_t
     z_owned_bytes_t zbytes;
     z_bytes_from_static_buf(&zbytes, payload, len);
 
-    if ((res = z_publisher_put(z_publisher_loan(&pub->zpub), z_bytes_move(&zbytes), &options)) != Z_OK) {
+#if Z_FEATURE_ADVANCED_PUBLICATION == 1
+    if (pub->transient_local) {
+        ze_advanced_publisher_put_options_t adv_options;
+        ze_advanced_publisher_put_options_default(&adv_options);
+        adv_options.put_options = options;
+        res = ze_advanced_publisher_put(ze_advanced_publisher_loan(&pub->zadv), z_bytes_move(&zbytes), &adv_options);
+    } else
+#endif
+    res = z_publisher_put(z_publisher_loan(&pub->zpub), z_bytes_move(&zbytes), &options);
+    if (res != Z_OK) {
         _PR_LOG("Unable to publish payload! Error:%d\n", res);
         return PICOROS_ERROR;
     }
@@ -473,6 +497,11 @@ picoros_res_t picoros_publish(picoros_publisher_t* pub, uint8_t* payload, size_t
 
 picoros_res_t picoros_publisher_drop(picoros_publisher_t* pub) {
     z_liveliness_token_drop(z_liveliness_token_move(&pub->lv_token));
+#if Z_FEATURE_ADVANCED_PUBLICATION == 1
+    if (pub->transient_local) {
+        return (ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&pub->zadv)) == Z_OK) ? PICOROS_OK : PICOROS_ERROR;
+    }
+#endif
     return (z_undeclare_publisher(z_publisher_move(&pub->zpub)) == Z_OK) ? PICOROS_OK : PICOROS_ERROR;
 }
 
