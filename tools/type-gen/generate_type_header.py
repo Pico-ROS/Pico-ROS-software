@@ -853,9 +853,6 @@ def generate_srv_list(service_groups: Dict[str, Dict], type_info: Dict[str, Dict
     :param type_info: Dictionary of all type information for field validation
     :return: String with SRV_LIST macro content
     """
-    if not service_groups:
-        return ""
-
     entries = []
     dropped_services = []
 
@@ -906,7 +903,7 @@ def generate_srv_list(service_groups: Dict[str, Dict], type_info: Dict[str, Dict
         srv_list += '\n'
         return srv_list
 
-    return ""
+    return '#define SRV_LIST(SRV, REQUEST, REPLY, FIELD, ARRAY, SEQUENCE)\n'
 
 
 def generate_c_header(type_info: Dict[str, Dict], output_file: str) -> None:
@@ -1000,10 +997,8 @@ def generate_c_header(type_info: Dict[str, Dict], output_file: str) -> None:
 
         # Generate service list
         service_groups = group_service_types(type_info)
-        if service_groups:
-            srv_list_content = generate_srv_list(service_groups, type_info)
-            f.write(srv_list_content)
-            f.write('\n')
+        f.write(generate_srv_list(service_groups, type_info))
+        f.write('\n')
 
         f.write('#endif /* GENERATED_TYPES_H */\n')
 
