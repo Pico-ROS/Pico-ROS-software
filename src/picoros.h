@@ -191,6 +191,10 @@ typedef struct {
     rmw_topic_t        topic;       /**< Topic information */
     z_publisher_options_t opts;     /**< Topic options, if NULL default options are used */
     z_owned_liveliness_token_t lv_token; /**< Liveliness token for publisher discovery */
+#if Z_FEATURE_ADVANCED_PUBLICATION == 1
+    bool transient_local;
+    ze_owned_advanced_publisher_t zadv;
+#endif
 } picoros_publisher_t;
 
 /** @} */
